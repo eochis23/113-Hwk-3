@@ -10,7 +10,7 @@ import subprocess
 from google import genai
 
 # --- CONFIGURATION ---
-MODEL_ID = "gemini-2.0-flash"
+MODEL_ID = "gemini-2.5-flash"
 STOCKFISH_PATH = "./stockfish" 
 
 # --- PYGAME CONSTANTS ---
@@ -126,6 +126,7 @@ class ChessGame:
         
         self.font_big = pygame.font.SysFont("Arial", 48, bold=True)
         self.font_small = pygame.font.SysFont("Arial", 14, bold=True)
+        self.font_ui = pygame.font.SysFont("Arial", 20, bold=True) # Added for restart text
         
         self.teleport_sound = generate_teleport_sound()
         self.move_sound = generate_move_sound()
@@ -192,6 +193,17 @@ class ChessGame:
             return True
         return False
 
+    def reset_game(self):
+        """Resets the game state to start a new match."""
+        self.board.reset()
+        self.game_over = False
+        self.winner_text = ""
+        self.last_move = None
+        self.effect = None
+        # Start a fresh chat so Gemini forgets previous game context
+        self.chat = self.client.chats.create(model=MODEL_ID)
+        self.initialize_ai_player()
+
     def draw_board(self):
         for r in range(8):
             for c in range(8):
@@ -226,10 +238,14 @@ class ChessGame:
             overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
             overlay.fill(OVERLAY_COLOR)
             self.screen.blit(overlay, (0, 0))
+            
             text = self.font_big.render("GAME OVER", True, (255, 255, 255))
             winner = self.font_small.render(self.winner_text, True, (200, 200, 200))
-            self.screen.blit(text, (WIDTH//2 - text.get_width()//2, HEIGHT//2 - 50))
-            self.screen.blit(winner, (WIDTH//2 - winner.get_width()//2, HEIGHT//2 + 10))
+            restart_msg = self.font_ui.render("Press SPACE to Play Again", True, (50, 255, 50))
+            
+            self.screen.blit(text, (WIDTH//2 - text.get_width()//2, HEIGHT//2 - 60))
+            self.screen.blit(winner, (WIDTH//2 - winner.get_width()//2, HEIGHT//2))
+            self.screen.blit(restart_msg, (WIDTH//2 - restart_msg.get_width()//2, HEIGHT//2 + 50))
 
     def initialize_ai_player(self):
         prompt = "let's play chess, respond only with the move you'll make in standard chess notation. You'll be white"
@@ -248,7 +264,6 @@ class ChessGame:
             
             engine.stdin.write("uci\n")
             engine.stdin.write(f"position fen {self.board.fen()}\n")
-            # CHANGED: Reduced thinking time to 500ms
             engine.stdin.write("go movetime 500\n") 
             engine.stdin.flush()
 
@@ -310,7 +325,6 @@ class ChessGame:
         try:
             response = self.chat.send_message(message)
             move_san = response.text.strip().split('\n')[0]
-            print(f"Gemini (White): {move_san}")
             
             try:
                 move = self.board.parse_san(move_san)
@@ -334,31 +348,31 @@ class ChessGame:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     pygame.quit(); sys.exit()
+                # --- CHECK FOR RESTART ---
+                if event.type == pygame.KEYDOWN:
+                    if event.key == pygame.K_SPACE and self.game_over:
+                        self.reset_game()
 
             if not self.game_over and not self.effect and self.board.turn == chess.BLACK:
                 self.draw_board(); self.draw_pieces(); pygame.display.flip()
                 time.sleep(0.5) # Visual delay before move
                 
-                # --- NEW: CHECK IF KING IS CAPTURABLE ---
+                # --- CHECK IF KING IS CAPTURABLE ---
                 white_king_sq = self.board.king(chess.WHITE)
                 king_captured = False
                 
                 if white_king_sq is not None:
-                    # Check if any black piece attacks the white king
                     attackers = self.board.attackers(chess.BLACK, white_king_sq)
                     if attackers:
-                        # Force capture logic
-                        attacker_sq = attackers.pop() # Pick any attacker
-                        print(f"KING CAPTURE DETECTED by piece at {chess.square_name(attacker_sq)}")
+                        attacker_sq = attackers.pop()
                         
-                        # Execute the kill manually
                         attacker_piece = self.board.piece_at(attacker_sq)
                         self.board.remove_piece_at(attacker_sq)
                         self.board.set_piece_at(white_king_sq, attacker_piece)
                         
                         self.last_move = (attacker_sq, white_king_sq)
                         self.move_sound.play()
-                        self.check_game_over() # This will trigger the win condition
+                        self.check_game_over()
                         king_captured = True
 
                 # --- IF KING NOT CAPTURED, PLAY NORMAL STOCKFISH ---
